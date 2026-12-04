@@ -183,13 +183,18 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml \
   run --rm acme --register-account -m "$HONEY_ABUSE_EMAIL"
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \
   run --rm acme --issue --dns dns_nsupdate -d "$HONEY_DOMAIN" \
-  --server letsencrypt
+  --server letsencrypt --keylength ec-384
 docker compose -f docker-compose.yml -f docker-compose.prod.yml \
   run --rm acme --install-cert -d "$HONEY_DOMAIN" \
   --fullchain-file /certs/$HONEY_DOMAIN/fullchain.pem \
   --key-file /certs/$HONEY_DOMAIN/privkey.pem \
-  --reloadcmd 'wget -q -O- --post-data="" http://caddy:2019/load || true'
+  --reloadcmd 'wget -q -O /tmp/caddy.json http://caddy:2019/config/ && wget -q -O- --header "Content-Type: application/json" --header "Cache-Control: must-revalidate" --post-file=/tmp/caddy.json http://caddy:2019/load'
 ```
+
+The reloadcmd re-POSTs Caddy's running config with `Cache-Control: must-revalidate`
+(what `caddy reload --force` does) so Caddy re-reads the cert files. Posting an empty
+body to `/load` returns 400 and leaves the old cert in service (the bug before
+2026-12-04). P-384 (`ec-384`) per crypto-inventory PLAN.md 1a.
 
 (`$HONEY_DOMAIN` is the bare domain without trailing dot when used as a
 filesystem path; check what `.env` looks like.)

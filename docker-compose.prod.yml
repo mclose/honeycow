@@ -55,12 +55,18 @@ name: honeycow
 #     run --rm acme --register-account -m matthew@example.com
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 #     run --rm acme --issue --dns dns_nsupdate -d honeycow.net \
-#     --server letsencrypt
+#     --server letsencrypt --keylength ec-384
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
 #     run --rm acme --install-cert -d honeycow.net \
 #     --fullchain-file /certs/honeycow.net/fullchain.pem \
 #     --key-file /certs/honeycow.net/privkey.pem \
-#     --reloadcmd 'wget -q -O- --post-data="" http://caddy:2019/load || true'
+#     --reloadcmd 'wget -q -O /tmp/caddy.json http://caddy:2019/config/ && wget -q -O- --header "Content-Type: application/json" --header "Cache-Control: must-revalidate" --post-file=/tmp/caddy.json http://caddy:2019/load'
+#
+# The reloadcmd re-POSTs Caddy's running config with Cache-Control: must-revalidate
+# (what `caddy reload --force` does), which makes Caddy re-read the /certs files.
+# The old one (POST an empty body to /load) got HTTP 400, hidden by `|| true`, so
+# renewed certs were never served until a container restart (fixed 2026-12-04).
+# ec-384: CNSA 1.0 alignment, crypto-inventory PLAN.md 1a (2026-12-04).
 #
 # IPv6 ingress: v6 queries reach honeycow via docker-proxy on the host's
 # v6 listener, but without a v6-enabled docker network the proxy

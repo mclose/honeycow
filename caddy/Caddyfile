@@ -26,7 +26,10 @@ http://honeycow.net {
 
 # The actual explainer site.
 honeycow.net {
-	tls /certs/honeycow.net/fullchain.pem /certs/honeycow.net/privkey.pem
+	tls /certs/honeycow.net/fullchain.pem /certs/honeycow.net/privkey.pem {
+		# PQ hybrid first; P-384 for CNSA 1.0 clients (crypto-inventory PLAN.md 1b, 2026-12-07)
+		curves x25519mlkem768 x25519 secp384r1 secp256r1
+	}
 
 	root * /srv/honeycow
 	# `templates` parses HTML through Caddy's Go-template engine before

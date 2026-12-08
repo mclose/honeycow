@@ -14,8 +14,8 @@ to satisfy the DNS-01 challenge against BIND.
 `tsig.key` should be a BIND keyfile, e.g.:
 
 ```
-key "acme-honeycow." {
-    algorithm hmac-sha256;
+key "honeycow-acmesh-acme-202612" {
+    algorithm hmac-sha512;
     secret "<base64 secret>";
 };
 ```
@@ -28,8 +28,8 @@ acme.sh's `dns_nsupdate` hook reads this file directly and uses it with
 In the honeycow.net zone definition on the primary nameserver (`ns1.example.net`):
 
 ```
-key "acme-honeycow." {
-    algorithm hmac-sha256;
+key "honeycow-acmesh-acme-202612" {
+    algorithm hmac-sha512;
     secret "<base64 secret>";
 };
 
@@ -39,7 +39,7 @@ zone "honeycow.net" {
     notify explicit;
     also-notify { /* ns2, ns3 */ };
     update-policy {
-        grant acme-honeycow. name _acme-challenge.honeycow.net. TXT;
+        grant honeycow-acmesh-acme-202612 name _acme-challenge.honeycow.net. TXT;
     };
 };
 ```
@@ -50,8 +50,25 @@ single record type `TXT`. The key can do nothing else.
 Generate the key with:
 
 ```
-tsig-keygen -a hmac-sha256 acme-honeycow.
+tsig-keygen -a hmac-sha512 honeycow-acmesh-acme-202612
 ```
 
 Put the resulting `key` block both in `named.conf` (master) and as the
 content of `acme/tsig.key` on the honeycow VPS.
+
+## Rotating the key
+
+Key names follow `<host>-<consumer>-<purpose>-<yyyymm>`, one key per consumer
+(crypto-inventory PLAN.md 1c, 2026-12-08). To rotate: add the new key and grant
+on ns1 beside the old one, replace `acme/tsig.key` on the VPS (and the copy in
+`claude:~/projects/honeycow/acme/tsig.key`), then recreate the sidecar:
+
+```
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --force-recreate --no-deps acme
+```
+
+A restart is not enough. The file is a single-file bind mount, which pins the
+old inode, so a replaced `tsig.key` stays invisible until the container is
+recreated. Retire the old key only after ns1's update log shows the new one
+in use. A staging test issue fails at CAA (honeycow.net pins the production
+ACME account), but it still exercises the TSIG add and delete.

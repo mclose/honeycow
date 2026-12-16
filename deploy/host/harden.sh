@@ -24,6 +24,15 @@
 #             completes and closes each connection and never gets near the cap
 #             (rig: 4119 conn/s from one source, 0 failures). Logged as
 #             "[UFW HALFOPEN CAP]" so it lands in ufw.log and the index.
+#   prune     A daily root timer (honeycow-zeek-preserved-prune) that removes each
+#             /var/lib/honeycow-zeek-preserved-<ts>/ folder 14 days after it was
+#             made. Patch rounds copy the live Zeek logs there before a docker-ce
+#             upgrade restarts Zeek. They sit outside the zeek volume, so
+#             wire-cleanup never sees them, and nothing else removed them.
+#             Age is the folder's ctime (when the copy was made; reading it does
+#             not move it). tmpfiles.d was tried first: its age rule empties the
+#             folder but bumps the folder's own mtime doing so, which leaves an
+#             empty folder behind for another 14 days.
 set -euo pipefail
 
 SWAPFILE=/swapfile
@@ -36,7 +45,11 @@ HALFOPEN_CAP=256          # concurrent half-open+open conns per source
 BEGIN='# BEGIN HONEYCOW HALF-OPEN CAP'
 END='# END HONEYCOW HALF-OPEN CAP'
 
-DRY=0; ONLY="swap,sysctl,firewall"; REMOVE_FW=0
+PRUNE_UNIT=/etc/systemd/system/honeycow-zeek-preserved-prune
+PRESERVED_GLOB='honeycow-zeek-preserved-*'
+PRESERVED_DAYS=14
+
+DRY=0; ONLY="swap,sysctl,firewall,prune"; REMOVE_FW=0
 usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,7 +63,7 @@ while [ $# -gt 0 ]; do
 done
 case ",$ONLY," in *[!a-z,]*) echo "bad --only: $ONLY" >&2; exit 2 ;; esac
 for p in ${ONLY//,/ }; do
-  case "$p" in swap|sysctl|firewall) ;; *) echo "unknown part: $p" >&2; exit 2 ;; esac
+  case "$p" in swap|sysctl|firewall|prune) ;; *) echo "unknown part: $p" >&2; exit 2 ;; esac
 done
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 want() { case ",$ONLY," in *",$1,"*) return 0 ;; esac; return 1; }
@@ -143,7 +156,48 @@ do_firewall() {
   fi
 }
 
+prune_find() {  # extra find actions -> runs the one match rule both paths share
+  # -mindepth 1 -maxdepth 1 under /var/lib, a fixed name pattern, -type d: it can
+  # only ever match the preserved folders themselves. -ctime +N is "more than N
+  # whole days", so N = days - 1 removes a folder on its 14th day.
+  find /var/lib -mindepth 1 -maxdepth 1 -type d -name "$PRESERVED_GLOB" \
+    -ctime +$((PRESERVED_DAYS - 1)) "$@"
+}
+
+do_prune() {
+  local svc timer changed=0
+  svc="# honeycow: managed by deploy/host/harden.sh (part: prune)
+[Unit]
+Description=HoneyCow: remove Zeek log copies preserved for patch rounds, after ${PRESERVED_DAYS} days
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find /var/lib -mindepth 1 -maxdepth 1 -type d -name '${PRESERVED_GLOB}' -ctime +$((PRESERVED_DAYS - 1)) -print -exec rm -rf -- {} +"
+  timer="# honeycow: managed by deploy/host/harden.sh (part: prune)
+[Unit]
+Description=HoneyCow: daily prune of preserved Zeek log copies
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target"
+  write_if_changed "$PRUNE_UNIT.service" "$svc" && changed=1
+  write_if_changed "$PRUNE_UNIT.timer" "$timer" && changed=1
+  if [ "$DRY" -eq 1 ]; then
+    echo "prune: folders it would remove now:"; prune_find -printf '  %p\n'
+    return 0
+  fi
+  [ "$changed" -eq 0 ] || systemctl daemon-reload
+  systemctl enable --now honeycow-zeek-preserved-prune.timer >/dev/null 2>&1
+  echo "prune: timer $(systemctl is-enabled honeycow-zeek-preserved-prune.timer)," \
+       "next $(systemctl show -p NextElapseUSecRealtime --value honeycow-zeek-preserved-prune.timer)"
+}
+
 want swap && do_swap
 want sysctl && do_sysctl
 want firewall && do_firewall
+want prune && do_prune
 exit 0
